@@ -16,6 +16,7 @@
   rankImageLarge: $('#rankImageLarge'),
   rankLabel: $('#rankLabel'),
   nextRankAlt: $('#nextRankAlt'),
+    peakRank: $('#peakRank'),
     levelValue: $('#levelValue'),
     nextRank: $('#nextRank'),
     ringVisual: $('#ringVisual'),
@@ -60,7 +61,7 @@
   const defaultState = () => ({
     createdAt: Date.now(),
     // Streak anchors are last reset times
-    porn: { lastResetAt: Date.now(), relapses: 0 },
+    porn: { lastResetAt: Date.now(), relapses: 0, peakRank: 'Iron III', virtualStartTime: Date.now() },
     mast: { lastResetAt: Date.now(), relapses: 0 },
     // Heatmap starts first challenge day (first midnight after porn last reset)
     heatmap: {},
@@ -74,10 +75,17 @@
       if (!raw) return defaultState();
       const parsed = JSON.parse(raw);
       // schema migration if needed
-      if (!parsed.porn) parsed.porn = { lastResetAt: Date.now(), relapses: 0 };
+      if (!parsed.porn) parsed.porn = { lastResetAt: Date.now(), relapses: 0, peakRank: 'Iron III', virtualStartTime: Date.now() };
       if (!parsed.mast) parsed.mast = { lastResetAt: Date.now(), relapses: 0 };
       if (!parsed.heatmap) parsed.heatmap = {};
       if (!parsed.startDayISO) parsed.startDayISO = isoDayFromTs(parsed.porn.lastResetAt);
+      
+      // Migrate existing data to include new fields
+      if (parsed.porn && !parsed.porn.peakRank) {
+        parsed.porn.peakRank = 'Iron III';
+        parsed.porn.virtualStartTime = parsed.porn.lastResetAt;
+      }
+      
       return parsed;
     } catch (e) {
       console.warn('Failed to load state, resetting.', e);
@@ -92,6 +100,11 @@
   let state = loadState();
   if (!state.startDayISO) {
     state.startDayISO = isoDayFromTs(state.porn.lastResetAt);
+    saveState(state);
+  }
+  // Ensure virtualStartTime is set for existing users
+  if (!state.porn.virtualStartTime) {
+    state.porn.virtualStartTime = state.porn.lastResetAt;
     saveState(state);
   }
 
@@ -303,8 +316,8 @@
 
   // Streak Modal
   function openStreakModal() {
-    // Pre-populate with current streak start times
-    els.pornStartDate.value = toDateTimeLocal(state.porn.lastResetAt);
+    // Pre-populate with current streak start times (use virtual start time for porn)
+    els.pornStartDate.value = toDateTimeLocal(state.porn.virtualStartTime);
     els.mastStartDate.value = toDateTimeLocal(state.mast.lastResetAt);
     els.updateHeatmapStart.checked = true;
     els.streakModal.setAttribute('aria-hidden', 'false');
@@ -318,7 +331,8 @@
     const updateHeatmap = els.updateHeatmapStart.checked;
     
     // Update state
-    state.porn.lastResetAt = pornStart;
+    state.porn.virtualStartTime = pornStart;
+    state.porn.lastResetAt = pornStart; // Also update actual reset time when manually set
     state.mast.lastResetAt = mastStart;
     
     // Update heatmap start if requested
@@ -336,7 +350,9 @@
     const now = Date.now();
     const todayISO = isoDayFromTs(now);
     if (kind === 'porn' || kind === 'both') {
-      state.porn.lastResetAt = now;
+      // Apply smart demotion instead of complete reset
+      applySmartDemotion();
+      
       state.porn.relapses += 1;
       state.startDayISO = state.startDayISO || isoDayFromTs(now); // if unset
       state.heatmap[todayISO] = 'red';
@@ -386,13 +402,58 @@
     if (!confirm('Reset ALL data? This cannot be undone.')) return;
     state = defaultState();
     state.startDayISO = isoDayFromTs(state.porn.lastResetAt);
+    state.porn.virtualStartTime = state.porn.lastResetAt;
     saveState(state);
     renderAll();
   }
 
   // Timers and rendering
   function computePornSeconds() {
-    return Math.max(0, Math.floor((Date.now() - state.porn.lastResetAt) / 1000));
+    return Math.max(0, Math.floor((Date.now() - state.porn.virtualStartTime) / 1000));
+  }
+  
+  // Calculate demotion penalty based on current rank and streak length
+  function calculateDemotionPenalty(currentRankIndex, streakDays) {
+    // Base penalty increases with higher ranks
+    const basePenaltyDays = Math.max(1, Math.floor(currentRankIndex * 0.5) + 1);
+    
+    // Additional penalty based on how short the streak was
+    // If streak was very short (< 7 days), apply larger penalty
+    let streakPenalty = 0;
+    if (streakDays < 7) {
+      streakPenalty = Math.floor((7 - streakDays) * 0.5);
+    }
+    
+    // Progressive penalty: higher ranks lose more
+    const progressivePenalty = currentRankIndex > 15 ? Math.floor((currentRankIndex - 15) * 0.3) : 0;
+    
+    return Math.min(basePenaltyDays + streakPenalty + progressivePenalty, currentRankIndex);
+  }
+  
+  // Apply smart demotion instead of complete reset
+  function applySmartDemotion() {
+    const currentStreakDays = Math.floor(computePornSeconds() / DAY_SEC);
+    const currentRank = rankFromLevel(currentStreakDays);
+    const currentRankIndex = ORDERED_RANKS.indexOf(currentRank.label);
+    
+    // Update peak rank if current rank is higher
+    const peakRankIndex = ORDERED_RANKS.indexOf(state.porn.peakRank);
+    if (currentRankIndex > peakRankIndex) {
+      state.porn.peakRank = currentRank.label;
+    }
+    
+    // Calculate demotion penalty
+    const penaltySteps = calculateDemotionPenalty(currentRankIndex, currentStreakDays);
+    const newRankIndex = Math.max(0, currentRankIndex - penaltySteps);
+    
+    // Calculate how many days the new rank requires
+    const newRankRange = LEVEL_RANGES[newRankIndex];
+    const targetDays = newRankRange.min;
+    
+    // Set virtual start time to achieve the target rank
+    const now = Date.now();
+    state.porn.virtualStartTime = now - (targetDays * DAY_SEC * 1000);
+    state.porn.lastResetAt = now; // Still track actual reset time for other purposes
   }
   function computeMastSeconds() {
     return Math.max(0, Math.floor((Date.now() - state.mast.lastResetAt) / 1000));
@@ -416,6 +477,15 @@
     els.nextRank.textContent = rank.next || '—';
     if (els.rankLabel) els.rankLabel.textContent = rank.label;
     if (els.nextRankAlt) els.nextRankAlt.textContent = rank.next || '—';
+    if (els.peakRank) els.peakRank.textContent = state.porn.peakRank || rank.label;
+
+    // Update peak rank if current rank is higher
+    const currentRankIndex = ORDERED_RANKS.indexOf(rank.label);
+    const peakRankIndex = ORDERED_RANKS.indexOf(state.porn.peakRank || 'Iron III');
+    if (currentRankIndex > peakRankIndex) {
+      state.porn.peakRank = rank.label;
+      saveState(state);
+    }
 
     // Update rank large image based on label mapping
     if (els.rankImageLarge) {
@@ -489,7 +559,10 @@
   }
 
   // Initialize heatmap starting point if empty
-  if (!state.startDayISO) state.startDayISO = isoDayFromTs(state.porn.lastResetAt);
+  if (!state.startDayISO) {
+    state.startDayISO = isoDayFromTs(state.porn.virtualStartTime || state.porn.lastResetAt);
+    saveState(state);
+  }
 
   // Boot
   renderAll();

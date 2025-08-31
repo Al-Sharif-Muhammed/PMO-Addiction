@@ -155,6 +155,8 @@ small, .small { font-size: .85rem; }
 .rank-body { display: grid; place-items: center; gap: .75rem; padding: .5rem 0; }
 .rank-img-lg { width: min(220px, 60vw); height: auto; object-fit: contain; image-rendering: auto; }
 .rank-title { font-size: 1.1rem; font-weight: 650; }
+.rank-labels { text-align: center; }
+.rank-labels .muted { margin: 0.2rem 0; }
 
 /* Heatmap */
 .legend { display: flex; gap: .75rem; color: var(--muted); font-size: .9rem; }
